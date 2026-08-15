@@ -1,0 +1,62 @@
+{
+  "name": "codereader",
+  "version": "0.1.0",
+  "description": "DSH Web plugin: workspace file tree and multi-tab editor",
+  "type": "module",
+  "license": "MIT",
+  "main": "./packages/host/lib/index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PathChan/CodeReader.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PathChan/CodeReader/issues"
+  },
+  "homepage": "https://github.com/PathChan/CodeReader#readme",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "file-tree"
+  ],
+  "exports": {
+    ".": {
+      "types": "./packages/host/lib/index.d.ts",
+      "default": "./packages/host/lib/index.js"
+    },
+    "./host": {
+      "types": "./packages/host/lib/index.d.ts",
+      "default": "./packages/host/lib/index.js"
+    },
+    "./client": {
+      "default": "./packages/client/lib/client.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "packages/host/lib/**/*.js",
+    "packages/host/lib/**/*.d.ts",
+    "packages/client/lib/**/*.js",
+    "packages/client/lib/**/*.d.ts"
+  ],
+  "scripts": {
+    "build": "npm --prefix packages/host run build && npm --prefix packages/client run build"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": ["slots"]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6",
+    "react": "^18.3.1"
+  }
+}

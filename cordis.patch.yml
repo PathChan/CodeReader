@@ -1,0 +1,4 @@
+- insert:
+    - id: workspace-files
+      name: 'codereader'
+      inject: ['webServer']

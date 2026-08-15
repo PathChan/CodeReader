@@ -1,0 +1,669 @@
+/**
+ * 可展开文件树、带未保存状态的高亮编辑器、终端。
+ */
+// @ts-nocheck
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { folderIconSvg, setiFileIcon } from './file-icons'
+import { highlightCode } from './highlight'
+import { getPrefs, resolveTheme, setPrefs, watchHarnessTheme } from './prefs'
+import { FileSettingsPage } from './settings-page'
+
+const TREE = '/dsh-files/tree'
+const FILE = '/dsh-files/file'
+const WRITE = '/dsh-files/write'
+const OPEN_SYSTEM = '/dsh-files/open-system'
+const TERMINAL = '/dsh-files/terminal'
+
+const prefs = getPrefs()
+
+export const state = {
+  panel: null,
+  root: '',
+  tabs: [],
+  activePath: null,
+  closing: false,
+  editorCollapsed: false,
+  settingsOpen: false,
+  themeMode: prefs.theme,
+  theme: resolveTheme(prefs.theme),
+  agentRunning: false,
+  sidebarCollapsed: false,
+  listeners: new Set(),
+}
+
+let closeTimer = 0
+
+export function notify() {
+  for (const listener of state.listeners) listener()
+}
+
+export function setAgentRunning(running) {
+  const next = Boolean(running)
+  if (state.agentRunning === next) return
+  state.agentRunning = next
+  notify()
+}
+
+export function applyTheme(theme) {
+  const next = theme === 'light' || theme === 'system' ? theme : 'dark'
+  setPrefs({ theme: next })
+  state.themeMode = next
+  state.theme = resolveTheme(next)
+  notify()
+}
+
+export function openFiles(root) {
+  window.clearTimeout(closeTimer)
+  if (state.panel === 'files' && state.root === root && !state.closing) {
+    closePanel()
+    return
+  }
+  state.closing = false
+  state.settingsOpen = false
+  state.root = root
+  state.panel = 'files'
+  notify()
+}
+
+export function openTerminal(root) {
+  window.clearTimeout(closeTimer)
+  state.closing = false
+  state.root = root
+  state.panel = 'terminal'
+  notify()
+}
+
+export function closePanel() {
+  if (!state.panel) return
+  window.clearTimeout(closeTimer)
+  state.closing = true
+  state.settingsOpen = false
+  notify()
+  closeTimer = window.setTimeout(() => {
+    state.panel = null
+    state.closing = false
+    notify()
+  }, 200)
+}
+
+export function collapseEditor() {
+  state.editorCollapsed = true
+  notify()
+}
+
+export function expandEditor() {
+  state.editorCollapsed = false
+  notify()
+}
+
+function useStore() {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    const listener = () => redraw((value) => value + 1)
+    state.listeners.add(listener)
+    return () => state.listeners.delete(listener)
+  }, [])
+  return state
+}
+
+function uiIcon(kind) {
+  const paths = {
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    chevron: '<path d="m9 7 5 5-5 5"/>',
+    collapse: '<path d="m9 6 6 6-6 6M15 6l6 6-6 6"/>',
+    expand: '<path d="M15 6 9 12l6 6M9 6 3 12l6 6"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3V20.5M4.9 6.5l1.6 1.6M17.5 15.9l1.6 1.6M3.5 12h2.2M18.3 12H20.5M4.9 17.5l1.6-1.6M17.5 8.1l1.6-1.6"/>',
+    external: '<path d="M14 5h5v5M19 5l-8 8M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V14"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>',
+    moon: '<path d="M16 4.5A7.5 7.5 0 1 0 20 14 6 6 0 0 1 16 4.5z"/>',
+    display: '<rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 19h8M12 17v2"/>',
+    save: '<path d="M5 5h11l3 3v11H5z"/><path d="M8 5v5h7V5M8 19v-6h8v6"/>',
+  }
+  return React.createElement('span', {
+    className: `wf-icon wf-ui-icon${kind === 'chevron' ? ' wf-chevron' : ''}`,
+    'aria-hidden': true,
+    dangerouslySetInnerHTML: { __html: `<svg viewBox="0 0 24 24">${paths[kind] ?? paths.close}</svg>` },
+  })
+}
+
+function fileGlyph(name) {
+  const icon = setiFileIcon(name, state.theme === 'light')
+  return React.createElement('span', {
+    className: 'wf-icon wf-seti',
+    'aria-hidden': true,
+    style: { color: icon.color },
+  }, icon.char)
+}
+
+function folderGlyph(open) {
+  return React.createElement('span', {
+    className: 'wf-icon wf-file-icon',
+    'aria-hidden': true,
+    dangerouslySetInnerHTML: { __html: folderIconSvg(open) },
+  })
+}
+
+function posix(value) {
+  let text = String(value || '').trim()
+  text = text.replace(/^['"`]+|['"`]+$/g, '')
+  if (text.startsWith('file://')) {
+    try {
+      text = decodeURIComponent(new URL(text).pathname)
+      if (/^\/[A-Za-z]:/.test(text)) text = text.slice(1)
+    } catch { /* keep original */ }
+  }
+  text = text.replace(/\\/g, '/')
+  text = text.replace(/[:#]L?\d+([:,]\d+)?$/, '')
+  return text
+}
+
+function sessionCwd(workspaces) {
+  const sessions = workspaces?.sessions?.list?.getSnapshot?.()
+  const current = sessions?.current
+  return (current && sessions?.byId?.[current]?.cwd) || ''
+}
+
+function insideRoot(root, full) {
+  const base = posix(root).replace(/\/$/, '').toLowerCase()
+  const path = posix(full).toLowerCase()
+  return Boolean(base) && (path === base || path.startsWith(`${base}/`))
+}
+
+export async function openAbsoluteInCanvas(absPath, workspaces) {
+  try {
+    const posixFull = posix(absPath)
+    if (!posixFull) throw new Error('empty path')
+    const items = workspaces?.list?.getSnapshot?.()?.items ?? []
+    const cwd = sessionCwd(workspaces)
+    const looksAbsolute = /^[A-Za-z]:/.test(posixFull) || posixFull.startsWith('/')
+    const match = items.find((item) => insideRoot(item.path, looksAbsolute ? posixFull : `${posix(item.path)}/${posixFull}`))
+    let root = match?.path || cwd || state.root || items[0]?.path || ''
+    let rel = looksAbsolute
+      ? (insideRoot(root, posixFull) ? posixFull.slice(posix(root).length).replace(/^\//, '') : posixFull)
+      : posixFull.replace(/^\.\//, '')
+    if (looksAbsolute && root && !insideRoot(root, posixFull)) {
+      rel = posixFull.split('/').filter(Boolean).pop() || posixFull
+      root = posixFull.slice(0, posixFull.length - rel.length).replace(/\/$/, '')
+    }
+    const name = posix(rel).split('/').filter(Boolean).pop() || rel
+    if (root) state.root = root
+    state.editorCollapsed = false
+    await openFile(root, { name, path: rel || name })
+  } catch (reason) {
+    window.alert(`无法在画板中打开：${reason instanceof Error ? reason.message : String(reason)}`)
+    throw reason
+  }
+}
+
+async function readJson(response) {
+  const text = await response.text()
+  let data = {}
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    throw new Error(response.ok ? '目录接口返回了网页而不是文件列表，请重启 dsh web' : `HTTP ${response.status}`)
+  }
+  if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`)
+  return data
+}
+
+async function listDir(root, path) {
+  if (!root) throw new Error('未找到工作区路径')
+  const params = new URLSearchParams()
+  params.set('root', root)
+  if (path && path !== '.') params.set('path', path)
+  const data = await readJson(await fetch(`${TREE}?${params}`))
+  if (!Array.isArray(data.files)) throw new Error('目录列表格式无效')
+  return data.files
+}
+
+async function openFile(root, file) {
+  const data = await readJson(await fetch(FILE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ root, path: file.path }),
+  }))
+  const content = data.content ?? ''
+  const existing = state.tabs.find((tab) => tab.path === file.path && tab.root === root)
+  if (!existing) {
+    state.tabs = [...state.tabs, {
+      name: file.name,
+      path: file.path,
+      root,
+      content,
+      saved: content,
+    }]
+  }
+  state.activePath = file.path
+  state.editorCollapsed = false
+  notify()
+}
+
+async function openInSystem(tab) {
+  await readJson(await fetch(OPEN_SYSTEM, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ root: tab.root, path: tab.path }),
+  }))
+}
+
+function TreeNode({ file, depth, root }) {
+  const current = useStore()
+  const [open, setOpen] = useState(false)
+  const [children, setChildren] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!file.isDirectory || !open || children !== null) return
+    let cancelled = false
+    listDir(root, file.path).then((files) => {
+      if (!cancelled) { setChildren(files); setError('') }
+    }).catch((reason) => {
+      if (!cancelled) setError(reason instanceof Error ? reason.message : '无法读取目录')
+    })
+    return () => { cancelled = true }
+  }, [open, file.path, file.isDirectory, root, children])
+
+  return React.createElement(React.Fragment, null,
+    React.createElement('button', {
+      type: 'button',
+      className: `wf-row${current.activePath === file.path ? ' is-active' : ''}${open ? ' is-open' : ''}`,
+      style: { paddingLeft: `${10 + depth * 14}px` },
+      onClick: () => {
+        if (file.isDirectory) setOpen((value) => !value)
+        else openFile(root, file)
+      },
+    },
+      file.isDirectory
+        ? React.createElement('span', { className: `wf-turn${open ? ' is-open' : ''}` }, uiIcon('chevron'))
+        : React.createElement('span', { className: 'wf-turn' }),
+      file.isDirectory ? folderGlyph(open) : fileGlyph(file.name),
+      React.createElement('span', { className: 'wf-name' }, file.name),
+    ),
+    error ? React.createElement('div', { className: 'wf-error', style: { marginLeft: `${24 + depth * 14}px` } }, error) : null,
+    open && children ? children.map((child) => React.createElement(TreeNode, {
+      key: child.path,
+      file: child,
+      depth: depth + 1,
+      root,
+    })) : null,
+  )
+}
+
+function FileTree() {
+  const current = useStore()
+  const [files, setFiles] = useState([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    listDir(current.root, '.').then((items) => {
+      if (!cancelled) { setFiles(items); setError(''); setLoading(false) }
+    }).catch((reason) => {
+      if (!cancelled) {
+        setFiles([])
+        setError(reason instanceof Error ? reason.message : '无法读取工作区')
+        setLoading(false)
+      }
+    })
+    return () => { cancelled = true }
+  }, [current.root])
+
+  if (current.settingsOpen) {
+    return React.createElement(FileSettingsPage, {
+      onBack: () => { state.settingsOpen = false; notify() },
+      onChange: (next) => applyTheme(next.theme),
+    })
+  }
+
+  return React.createElement('div', { className: 'wf-tree' },
+    React.createElement('div', { className: 'wf-toolbar' },
+      React.createElement('span', { className: 'wf-toolbar-title' }, '文件'),
+      React.createElement('button', {
+        type: 'button',
+        className: 'wf-icon-btn',
+        title: '设置',
+        onClick: () => { state.settingsOpen = true; notify() },
+      }, uiIcon('gear')),
+      React.createElement('button', { type: 'button', className: 'wf-icon-btn', title: '关闭文件树', onClick: closePanel }, uiIcon('close')),
+    ),
+    error ? React.createElement('div', { className: 'wf-error' }, `无法读取本地工作区：${error}`) : null,
+    React.createElement('div', { className: 'wf-list' },
+      files.map((file) => React.createElement(TreeNode, { key: file.path, file, depth: 0, root: current.root })),
+      loading ? React.createElement('div', { className: 'wf-muted' }, '正在读取工作区…') : null,
+      !loading && !error && files.length === 0 ? React.createElement('div', { className: 'wf-muted' }, `此目录为空${current.root ? `（${current.root}）` : ''}`) : null,
+    ),
+  )
+}
+
+function closeTab(tab) {
+  const dirty = tab.content !== tab.saved
+  if (dirty && !window.confirm(`${tab.name} 有未保存的更改，确定关闭？`)) return
+  state.tabs = state.tabs.filter((item) => item.path !== tab.path || item.root !== tab.root)
+  if (state.activePath === tab.path) state.activePath = state.tabs.at(-1)?.path ?? null
+  notify()
+}
+
+function activeTab() {
+  return state.tabs.find((tab) => tab.path === state.activePath) ?? null
+}
+
+function isSaveHotkey(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return false
+  return event.code === 'KeyS' || String(event.key).toLowerCase() === 's'
+}
+
+function tabContent(tab) {
+  const area = document.querySelector('textarea.wf-code')
+  if (area && state.activePath === tab.path) return area.value
+  return tab?.content ?? ''
+}
+
+async function saveTab(tab) {
+  if (!tab) return
+  if (state.agentRunning) throw new Error('智能体生成中，暂不能保存')
+  const content = tabContent(tab)
+  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const timer = controller ? window.setTimeout(() => controller.abort(), 20000) : 0
+  try {
+    const payload = JSON.stringify({ root: tab.root, path: tab.path, content })
+    const headers = { 'Content-Type': 'application/json' }
+    let response = await fetch(WRITE, { method: 'POST', headers, body: payload, signal: controller?.signal })
+    if (!response.ok) {
+      response = await fetch(FILE, { method: 'POST', headers, body: payload, signal: controller?.signal })
+    }
+    const data = await readJson(response)
+    if (data.saved !== true) throw new Error('磁盘未确认写入，请重启 dsh web 后再保存')
+    state.tabs = state.tabs.map((item) => (
+      item.path === tab.path && item.root === tab.root
+        ? { ...item, content, saved: content }
+        : item
+    ))
+    notify()
+  } finally {
+    if (timer) window.clearTimeout(timer)
+  }
+}
+
+export function saveActiveFromKeyboard(event) {
+  if (!isSaveHotkey(event)) return
+  const tab = activeTab()
+  if (!tab) return
+  event.preventDefault()
+  event.stopPropagation()
+  event.stopImmediatePropagation?.()
+  if (state.agentRunning) return
+  saveTab(tab).catch((reason) => {
+    const message = reason?.name === 'AbortError' ? '保存超时' : (reason instanceof Error ? reason.message : '保存失败')
+    window.alert(message)
+  })
+}
+
+function lineLabels(text) {
+  const count = (String(text).match(/\n/g)?.length ?? 0) + 1
+  let out = '1'
+  for (let index = 2; index <= count; index += 1) out += `\n${index}`
+  return out
+}
+
+function CodeEditor({ tab }) {
+  const current = useStore()
+  const locked = current.agentRunning
+  const preRef = useRef(null)
+  const areaRef = useRef(null)
+  const gutterRef = useRef(null)
+  function syncScroll() {
+    if (preRef.current && areaRef.current) {
+      preRef.current.scrollTop = areaRef.current.scrollTop
+      preRef.current.scrollLeft = areaRef.current.scrollLeft
+    }
+    if (gutterRef.current && areaRef.current) {
+      gutterRef.current.scrollTop = areaRef.current.scrollTop
+    }
+  }
+  return React.createElement('div', { className: `wf-code-wrap${locked ? ' is-readonly' : ''}` },
+    React.createElement('pre', { ref: gutterRef, className: 'wf-gutter', 'aria-hidden': true }, lineLabels(tab.content ?? '')),
+    React.createElement('pre', {
+      ref: preRef,
+      className: 'wf-code-hl',
+      'aria-hidden': true,
+      dangerouslySetInnerHTML: { __html: `${highlightCode(tab.content ?? '', tab.path)}\n` },
+    }),
+    React.createElement('textarea', {
+      ref: areaRef,
+      className: 'wf-code',
+      value: tab.content ?? '',
+      spellCheck: false,
+      readOnly: locked,
+      title: locked ? '智能体生成中，画板为只读' : 'Ctrl+S 保存',
+      onScroll: syncScroll,
+      onKeyDown: locked ? undefined : saveActiveFromKeyboard,
+      onChange: locked ? undefined : (event) => {
+        const content = event.target.value
+        state.tabs = state.tabs.map((item) => (
+          item.path === tab.path && item.root === tab.root ? { ...item, content } : item
+        ))
+        notify()
+      },
+    }),
+  )
+}
+
+function Editor() {
+  const current = useStore()
+  const active = current.tabs.find((tab) => tab.path === current.activePath)
+  if (!current.tabs.length) return null
+  const light = current.theme === 'light'
+  const followHarness = current.themeMode === 'system'
+  const themeClass = followHarness ? '' : (light ? ' is-light' : ' is-dark')
+  return React.createElement('aside', {
+    className: `wf-editor${themeClass}`,
+    'aria-label': '工作区编辑器',
+  },
+    React.createElement('div', { className: 'wf-tabs' },
+      current.tabs.map((tab) => {
+        const dirty = tab.content !== tab.saved
+        return React.createElement('div', {
+          key: `${tab.root}:${tab.path}`,
+          className: `wf-tab${tab.path === current.activePath ? ' is-active' : ''}${dirty ? ' is-dirty' : ''}`,
+        },
+          React.createElement('span', { className: `wf-dirty${dirty ? ' is-on' : ''}`, title: dirty ? '未保存' : '' }),
+          fileGlyph(tab.name),
+          React.createElement('button', { type: 'button', className: 'wf-tab-title', title: tab.path, onClick: () => { state.activePath = tab.path; notify() } }, tab.name),
+          React.createElement('button', { type: 'button', className: 'wf-tab-close', title: '关闭', onClick: (event) => { event.stopPropagation(); closeTab(tab) } }, uiIcon('close')),
+        )
+      }),
+      React.createElement('div', { className: 'wf-editor-actions' },
+        current.agentRunning ? React.createElement('span', { className: 'wf-readonly-chip', title: '智能体生成中，画板为只读' }, '只读') : null,
+        React.createElement('button', {
+          type: 'button',
+          className: `wf-follow-btn${followHarness ? ' is-on' : ''}`,
+          title: '跟随 Harness 浅色 / 深色',
+          onClick: () => applyTheme('system'),
+        }, uiIcon('display'), '跟随Harness'),
+        React.createElement('button', {
+          type: 'button',
+          className: `wf-icon-btn${!followHarness && !light ? ' is-on' : ''}`,
+          title: '深色',
+          onClick: () => applyTheme('dark'),
+        }, uiIcon('moon')),
+        React.createElement('button', {
+          type: 'button',
+          className: `wf-icon-btn${!followHarness && light ? ' is-on' : ''}`,
+          title: '浅色',
+          onClick: () => applyTheme('light'),
+        }, uiIcon('sun')),
+        active ? React.createElement('button', {
+          type: 'button',
+          className: `wf-icon-btn${active.content !== active.saved ? ' is-on' : ''}`,
+          title: current.agentRunning ? '智能体生成中，暂不能保存' : '保存 (Ctrl+S)',
+          disabled: current.agentRunning,
+          onClick: () => saveTab(active).catch((reason) => window.alert(reason instanceof Error ? reason.message : '保存失败')),
+        }, uiIcon('save')) : null,
+        active ? React.createElement('button', {
+          type: 'button',
+          className: 'wf-icon-btn',
+          title: '在系统默认软件中打开',
+          onClick: () => openInSystem(active).catch((reason) => window.alert(reason instanceof Error ? reason.message : '无法调用系统打开')),
+        }, uiIcon('external')) : null,
+        React.createElement('button', {
+          type: 'button',
+          className: 'wf-icon-btn',
+          title: '折叠画板',
+          onClick: collapseEditor,
+        }, uiIcon('collapse')),
+      ),
+    ),
+    active ? React.createElement(CodeEditor, { tab: active, key: `${active.root}:${active.path}` }) : null,
+  )
+}
+
+function TerminalPanel() {
+  const current = useStore()
+  const [status, setStatus] = useState({ connected: false, cwd: '', shell: '' })
+  const [command, setCommand] = useState('')
+  const [log, setLog] = useState('正在连接工作区终端…')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const query = current.root ? `?root=${encodeURIComponent(current.root)}` : ''
+    fetch(`${TERMINAL}${query}`)
+      .then(readJson)
+      .then((data) => {
+        setStatus(data)
+        setLog(`已连接到 ${data.cwd}\n使用 ${data.shell}\n`)
+      })
+      .catch((reason) => setLog(`终端连接失败：${reason instanceof Error ? reason.message : String(reason)}`))
+  }, [current.root])
+  async function run() {
+    const text = command.trim()
+    if (!text || busy) return
+    setBusy(true)
+    setLog((value) => `${value}\n$ ${text}\n`)
+    setCommand('')
+    try {
+      const data = await readJson(await fetch(TERMINAL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: text, root: current.root }),
+      }))
+      setStatus((currentStatus) => ({ ...currentStatus, connected: true, cwd: data.cwd || currentStatus.cwd }))
+      setLog((value) => `${value}${data.stdout || ''}${data.stderr || ''}`)
+    } catch (reason) {
+      setLog((value) => `${value}${reason instanceof Error ? reason.message : String(reason)}\n`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return React.createElement('div', { className: 'wf-terminal' },
+    React.createElement('div', { className: 'wf-toolbar' },
+      React.createElement('span', { className: `wf-hub-dot${status.connected ? ' is-on' : ''}` }),
+      React.createElement('span', { className: 'wf-toolbar-title' }, '终端'),
+      React.createElement('button', { type: 'button', className: 'wf-icon-btn', title: '关闭', onClick: closePanel }, uiIcon('close')),
+    ),
+    React.createElement('pre', { className: 'wf-terminal-log' }, log),
+    React.createElement('input', {
+      className: 'wf-terminal-input',
+      value: command,
+      placeholder: busy ? '正在执行…' : '输入命令后回车',
+      disabled: busy || !status.connected,
+      onChange: (event) => setCommand(event.target.value),
+      onKeyDown: (event) => { if (event.key === 'Enter') run() },
+    }),
+  )
+}
+
+export function IdeLayer() {
+  const current = useStore()
+  const treeRef = useRef(null)
+  const editorRef = useRef(null)
+  const filesOpen = current.panel === 'files'
+  const terminalOpen = current.panel === 'terminal'
+  const showTree = (filesOpen || terminalOpen || current.closing) && !current.sidebarCollapsed
+  const editorOpen = current.tabs.length > 0 && !current.editorCollapsed
+  const editorHidden = current.tabs.length > 0 && current.editorCollapsed
+  const followHarness = current.themeMode === 'system'
+  const themeClass = followHarness ? '' : (current.theme === 'light' ? ' is-light' : ' is-dark')
+  useEffect(() => {
+    const sync = () => {
+      if (getPrefs().theme !== 'system') return
+      const next = resolveTheme('system')
+      if (state.theme === next) return
+      state.theme = next
+      notify()
+    }
+    sync()
+    return watchHarnessTheme(sync)
+  }, [])
+  useLayoutEffect(() => {
+    const sync = () => {
+      const overlay = document.querySelector('[data-shell-overlay]')
+      const frame = overlay?.parentElement
+      if (!frame) return
+      const region = frame.querySelector('[class*="_regionArea"]')
+      const center = frame.querySelector('[class*="_centerCol"]') || frame.children[1]
+      const regionWidth = region?.getBoundingClientRect().width ?? 0
+      const collapsed = frame.hasAttribute('data-sidebar-collapsed') || regionWidth < 88
+      if (state.sidebarCollapsed !== collapsed) {
+        state.sidebarCollapsed = collapsed
+        notify()
+      }
+      const tree = treeRef.current
+      const editor = editorRef.current
+      if (tree && region && showTree) {
+        const frameRect = frame.getBoundingClientRect()
+        const regionRect = region.getBoundingClientRect()
+        tree.style.display = 'flex'
+        tree.style.top = `${Math.max(0, regionRect.top - frameRect.top)}px`
+        tree.style.left = `${Math.max(0, regionRect.left - frameRect.left)}px`
+        tree.style.width = `${regionRect.width}px`
+        tree.style.height = `${regionRect.height}px`
+      } else if (tree) tree.style.display = 'none'
+      const frameRect = frame.getBoundingClientRect()
+      const width = Math.round(Math.min(frameRect.width * 0.46, 760))
+      if (editor && editorOpen && center) {
+        editor.style.display = 'flex'
+        editor.style.top = '0'
+        editor.style.width = `${width}px`
+        center.style.marginRight = `${width}px`
+      } else {
+        if (editor) editor.style.display = 'none'
+        if (center) center.style.marginRight = editorHidden ? '36px' : ''
+      }
+    }
+    sync()
+    const observer = new ResizeObserver(sync)
+    const overlay = document.querySelector('[data-shell-overlay]')
+    const frame = overlay?.parentElement
+    if (frame) observer.observe(frame)
+    const attrObserver = new MutationObserver(sync)
+    if (frame) attrObserver.observe(frame, { attributes: true, attributeFilter: ['data-sidebar-collapsed'] })
+    window.addEventListener('resize', sync)
+    return () => {
+      observer.disconnect()
+      attrObserver.disconnect()
+      window.removeEventListener('resize', sync)
+      const nextFrame = document.querySelector('[data-shell-overlay]')?.parentElement
+      const center = nextFrame?.querySelector('[class*="_centerCol"]') || nextFrame?.children[1]
+      if (center) center.style.marginRight = ''
+    }
+  }, [showTree, filesOpen, terminalOpen, editorOpen, editorHidden, current.closing, current.sidebarCollapsed])
+  if (!showTree && !editorOpen && !editorHidden) return null
+  return React.createElement(React.Fragment, null,
+    showTree ? React.createElement('div', {
+      ref: treeRef,
+      className: `wf-tree-slot${current.closing ? ' is-closing' : ''}`,
+    }, filesOpen || (current.closing && current.panel !== 'terminal')
+      ? React.createElement(FileTree)
+      : React.createElement(TerminalPanel)) : null,
+    editorOpen ? React.createElement('div', {
+      ref: editorRef,
+      className: `wf-editor-slot${themeClass}`,
+    }, React.createElement(Editor)) : null,
+    editorHidden ? React.createElement('button', {
+      type: 'button',
+      className: `wf-editor-restore${themeClass}`,
+      title: '展开画板',
+      onClick: expandEditor,
+    }, uiIcon('expand'), React.createElement('span', null, '展开画板')) : null,
+  )
+}
