@@ -12,9 +12,10 @@ const HARNESS_DARK_ATTR = 'data-ds-dark-theme'
 export type FilePrefs = {
   openWith: OpenWith
   theme: EditorTheme
+  editorWidth: number | null
 }
 
-const DEFAULTS: FilePrefs = { openWith: 'system', theme: 'dark' }
+const DEFAULTS: FilePrefs = { openWith: 'system', theme: 'dark', editorWidth: null }
 
 export function harnessIsLight() {
   if (typeof document === 'undefined') return false
@@ -40,6 +41,7 @@ export function getPrefs(): FilePrefs {
     return {
       openWith: raw.openWith === 'canvas' ? 'canvas' : 'system',
       theme: raw.theme === 'light' || raw.theme === 'system' ? raw.theme : 'dark',
+      editorWidth: typeof raw.editorWidth === 'number' && raw.editorWidth > 0 ? raw.editorWidth : null,
     }
   } catch {
     return { ...DEFAULTS }

@@ -1,6 +1,6 @@
 /**
  * 工作区文件夹行：在「新会话」按钮左侧放「打开文件」。
- * 拦截产物路径的系统打开，可改为在画板中打开。
+ * 拦截产物路径的系统打开，可改为在画板中打开；自定义 @ 文件菜单。
  */
 // @ts-nocheck
 import React from 'react'
@@ -9,6 +9,12 @@ import { WORKSPACE_FILES_CSS } from './design-system'
 import { setiFontFaceCss } from './file-icons'
 import { getPrefs } from './prefs'
 import { FileSettingsPage } from './settings-page'
+import { ComposerBridge } from './composer-ui'
+import { bindComposerDrop, bindPluginCtx } from './composer'
+import { bindConversationDecorate, ReplySelectionBubble } from './conversation-ui'
+import { bindMentionCtx, FileMentionMenu } from './mention-menu'
+import { referenceSource, markReferenceSourceReady } from './reference-codec'
+import { bindPreviewCtx, bindReferencePreview, openReferenceByRef } from './reference-preview'
 import { applyTheme, IdeLayer, openAbsoluteInCanvas, openFiles, saveActiveFromKeyboard, setAgentRunning, state } from './views'
 
 const FILE_ICON = '<svg viewBox="0 0 24 24"><path d="M4 5.5h6l2 2H20v11H4z"/><path d="M4 7.5h16"/></svg>'
@@ -60,7 +66,8 @@ function makeFilesButton() {
 }
 
 function injectRowActions(ctx) {
-  const rows = document.querySelectorAll('[class*="_projectRow"][role="treeitem"]')
+  // 当前侧栏行的 class 仍是 `*_projectRow`，但不再带 role="treeitem"。
+  const rows = document.querySelectorAll('[class*="_projectRow"]')
   for (const row of rows) {
     const actions = row.querySelector('[class*="_rowActions"]')
     if (!actions) continue
@@ -77,11 +84,41 @@ function injectRowActions(ctx) {
     }
     const filesButton = host.querySelector('[data-workspace-files-action="files"]')
     filesButton.classList.toggle('is-active', state.panel === 'files' && !state.closing)
+    const path = workspacePath(row, ctx)
+    filesButton.onpointerdown = (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
     filesButton.onclick = (event) => {
       event.preventDefault()
       event.stopPropagation()
-      openFiles(workspacePath(row, ctx))
+      openFiles(path || workspacePath(row, ctx))
     }
+  }
+}
+
+function registerOpenFilesMenu(ctx) {
+  const menus = ctx.get?.('contextMenus')
+  if (!menus?.register) return null
+  try {
+    const dispose = menus.register({
+      id: 'codereader.open-files',
+      target: 'workspace',
+      order: 40,
+      resolve: (target) => {
+        const path = typeof target?.path === 'string' ? target.path : ''
+        if (!path) return []
+        return [{
+          id: 'open-files',
+          label: '打开文件',
+          run: () => { openFiles(path) },
+        }]
+      },
+    })
+    return typeof dispose === 'function' ? dispose : () => {}
+  } catch (error) {
+    console.error('[workspace-files] 打开文件菜单注册失败：', error)
+    return () => {}
   }
 }
 
@@ -160,7 +197,9 @@ function SettingsSection() {
 }
 
 export const name = 'workspace-files-client'
-export const inject = ['slots']
+// sessions/workspaces must be injected: cordis 4.0.4 throws when plugin code
+// reads an undeclared service through `ctx.<name>`.
+export const inject = ['slots', 'sessions', 'workspaces']
 
 export function apply(ctx: Context) {
   ctx.effect(() => {
@@ -193,6 +232,20 @@ export function apply(ctx: Context) {
     }
   })
   ctx.effect(() => {
+    let dispose = registerOpenFilesMenu(ctx)
+    if (dispose) return dispose
+    const timer = window.setInterval(() => {
+      dispose = registerOpenFilesMenu(ctx)
+      if (dispose) window.clearInterval(timer)
+    }, 300)
+    const stop = window.setTimeout(() => window.clearInterval(timer), 20000)
+    return () => {
+      window.clearInterval(timer)
+      window.clearTimeout(stop)
+      dispose?.()
+    }
+  })
+  ctx.effect(() => {
     const sync = () => setAgentRunning(isAgentRunning(ctx))
     const observer = new MutationObserver(sync)
     observer.observe(document.documentElement, { childList: true, subtree: true })
@@ -221,6 +274,44 @@ export function apply(ctx: Context) {
     { name: 'shell.overlay', id: 'workspace-files-ide', order: 90 },
     IdeLayer,
   ))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+    { name: 'shell.overlay', id: 'workspace-files-mentions', order: 91 },
+    FileMentionMenu,
+  ))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+    { name: 'shell.overlay', id: 'workspace-files-reply-select', order: 92 },
+    ReplySelectionBubble,
+  ))
+  // 引用只有一套 UI（输入框里的 chip）：这个 dock 条目只是一个无壳输入桥，不渲染可见节点
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
+    { name: 'conversation.input.dock', id: 'workspace-files-composer-bridge', order: 5, label: '输入框引用桥' },
+    ComposerBridge,
+  ))
+  ctx.effect(() => bindMentionCtx(ctx))
+  ctx.effect(() => bindPluginCtx(ctx))
+  ctx.effect(() => bindPreviewCtx(ctx))
+  ctx.effect(() => bindReferencePreview())
+  ctx.effect(() => bindConversationDecorate())
+  ctx.effect(() => bindComposerDrop())
+  // 输入框 chip 的编解码来源：不提供 @ 候选，只负责把 ref 还原成 <file>/<sel> 标签，
+  // 以及 chip 被点击时按 ref 定位原文（openReference）
+  ctx.effect(() => {
+    const triggers = ctx.get?.('inputTriggers')
+    if (!triggers?.registerSource) return () => {}
+    try {
+      const off = triggers.registerSource(referenceSource({
+        openReference: (_session, reference) => openReferenceByRef(reference?.ref),
+      }))
+      const resetReady = markReferenceSourceReady(true)
+      return () => {
+        resetReady()
+        if (typeof off === 'function') off()
+      }
+    } catch (error) {
+      console.error('[workspace-files] 引用 chip 来源注册失败：', error)
+      return () => {}
+    }
+  })
 }
 
 export default { name, inject, apply }

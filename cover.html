@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CodeReader Cover</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,620&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* 舞台：深石墨工作台，与插件实际色板对齐 */
+    :root {
+      --ink: #121214;
+      --panel: #2c2c2e;
+      --code: #232324;
+      --side: #1e1e20;
+      --line: rgba(255, 255, 255, 0.1);
+      --line-soft: rgba(255, 255, 255, 0.06);
+      --text: #f9fafb;
+      --muted: #a7acb2;
+      --dim: #787d85;
+      --accent: #818cf8;
+      --kw: #7aa2f7;
+      --str: #9ece6a;
+      --num: #ff9e64;
+      --cmt: #8b919a;
+      --ok: #3ecf8e;
+      --ts: #519aba;
+      --json: #cbcb41;
+      --md: #8dc149;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      background: #09090b;
+      color: var(--text);
+      font-family: "IBM Plex Sans", sans-serif;
+    }
+
+    /* 截图提示在画板外，裁切时去掉 */
+    .hint {
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      color: #6b6f76;
+    }
+
+    .hint kbd {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 11px;
+      padding: 2px 6px;
+      border: 1px solid #2a2a2e;
+      border-radius: 4px;
+    }
+
+    /* 固定 1600×900，便于 README / 宣传图统一裁切 */
+    .artboard {
+      width: 1600px;
+      height: 900px;
+      position: relative;
+      overflow: hidden;
+      background: var(--ink);
+      transform-origin: center center;
+      box-shadow: 0 40px 80px rgba(0, 0, 0, 0.55);
+    }
+
+    /* 纸纹与台灯光，避免纯平黑色 */
+    .artboard::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(900px 520px at 18% -10%, rgba(255, 214, 170, 0.07), transparent 60%),
+        radial-gradient(700px 480px at 92% 110%, rgba(129, 140, 248, 0.12), transparent 55%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.05'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 6;
+    }
+
+    .grid {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+      background-size: 40px 40px;
+      mask-image: radial-gradient(ellipse at 50% 40%, #000 20%, transparent 75%);
+      pointer-events: none;
+    }
+
+    .watermark {
+      position: absolute;
+      left: -24px;
+      top: 86px;
+      font-family: Fraunces, serif;
+      font-size: 220px;
+      font-weight: 500;
+      letter-spacing: -0.06em;
+      color: rgba(255, 255, 255, 0.035);
+      line-height: 0.8;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    header.brand {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 36px 44px 18px;
+    }
+
+    .wordmark {
+      font-family: Fraunces, serif;
+      font-optical-sizing: auto;
+      font-size: 64px;
+      font-weight: 620;
+      letter-spacing: -0.045em;
+      line-height: 0.9;
+      animation: rise 0.7s ease both;
+    }
+
+    .wordmark span {
+      color: var(--accent);
+    }
+
+    .tagline {
+      margin-top: 12px;
+      font-size: 17px;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+      animation: rise 0.7s ease 0.08s both;
+    }
+
+    .meta {
+      text-align: right;
+      animation: rise 0.7s ease 0.12s both;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .badge i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 0 4px rgba(62, 207, 142, 0.16);
+    }
+
+    .meta p {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--dim);
+    }
+
+    /* 产品窗：侧栏文件树 + 对话 + 右侧画板，对应真实布局 */
+    .window {
+      position: relative;
+      z-index: 2;
+      margin: 0 44px;
+      height: 612px;
+      display: grid;
+      grid-template-columns: 236px 1fr 430px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--panel);
+      box-shadow:
+        0 1px 0 rgba(255, 255, 255, 0.06) inset,
+        0 24px 60px rgba(0, 0, 0, 0.4);
+      animation: rise 0.8s ease 0.16s both;
+    }
+
+    .chrome {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 36px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--line-soft);
+      background: #262628;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #3a3a3d;
+    }
+
+    .dot:nth-child(1) { background: #ff5f57; }
+    .dot:nth-child(2) { background: #febc2e; }
+    .dot:nth-child(3) { background: #28c840; }
+
+    .chrome-title {
+      margin-left: 8px;
+      font-size: 12px;
+      color: var(--dim);
+    }
+
+    .sidebar {
+      background: var(--side);
+      border-right: 1px solid var(--line-soft);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .project {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 10px 0 12px;
+      border-bottom: 1px solid var(--line-soft);
+      font-size: 13px;
+    }
+
+    .folder-mark {
+      width: 16px;
+      height: 16px;
+      flex: none;
+    }
+
+    .project strong {
+      font-weight: 500;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 「打开文件」入口：新会话按钮左侧圆形图标 */
+    .open-files {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+    }
+
+    .open-files svg {
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+    }
+
+    .tree-bar {
+      display: flex;
+      align-items: center;
+      height: 32px;
+      padding: 0 12px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .tree-bar span { margin-right: auto; }
+
+    .gear {
+      width: 16px;
+      height: 16px;
+      opacity: 0.7;
+    }
+
+    .tree {
+      padding: 8px 6px;
+      font-size: 13px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      padding: 0 8px;
+      border-radius: 6px;
+      color: var(--text);
+    }
+
+    .row.active { background: rgba(255, 255, 255, 0.08); }
+
+    .row.indent-1 { padding-left: 22px; }
+    .row.indent-2 { padding-left: 36px; }
+
+    .chev {
+      width: 10px;
+      height: 10px;
+      opacity: 0.7;
+    }
+
+    .chev.open { transform: rotate(90deg); }
+
+    .seti {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex: none;
+    }
+
+    .chat {
+      display: flex;
+      flex-direction: column;
+      background: #252527;
+      min-width: 0;
+    }
+
+    .chat-head {
+      height: 40px;
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line-soft);
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .chat-body {
+      flex: 1;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .bubble {
+      max-width: 92%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    .bubble.user {
+      align-self: flex-end;
+      background: #3a3a3e;
+      color: var(--text);
+    }
+
+    .bubble.agent {
+      align-self: flex-start;
+      background: #2a2a2d;
+      border: 1px solid var(--line-soft);
+      color: #e8eaed;
+    }
+
+    .bubble .path {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 12px;
+      color: var(--kw);
+    }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      animation: pulse 1.4s ease infinite;
+    }
+
+    .composer {
+      margin: 0 16px 16px;
+      height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      padding: 0 14px;
+      color: var(--dim);
+      font-size: 13px;
+    }
+
+    .editor {
+      display: flex;
+      flex-direction: column;
+      background: var(--code);
+      border-left: 1px solid var(--line);
+      min-width: 0;
+    }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      min-height: 36px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 10px 0 12px;
+      border-right: 1px solid var(--line-soft);
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .tab.active {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+    }
+
+    .dirty {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .x { opacity: 0.45; font-size: 12px; }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 8px 0 12px;
+      border-bottom: 1px solid var(--line-soft);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .toolbar .title { margin-right: auto; font-weight: 600; }
+
+    .chip {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .tool {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+    }
+
+    .code {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 48px 1fr;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 13px;
+      line-height: 1.7;
+      padding: 14px 0 10px;
+      overflow: hidden;
+    }
+
+    .gutter {
+      text-align: right;
+      padding-right: 10px;
+      color: var(--dim);
+      user-select: none;
+    }
+
+    .src { padding-right: 16px; color: var(--text); white-space: pre; }
+
+    .kw { color: var(--kw); }
+    .str { color: var(--str); }
+    .cmt { color: var(--cmt); }
+    .fn { color: #bb9af7; }
+
+    .term {
+      height: 72px;
+      border-top: 1px solid var(--line-soft);
+      padding: 8px 14px;
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--muted);
+      background: #1c1c1e;
+    }
+
+    .term .ok { color: var(--ok); }
+
+    footer.pills {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      gap: 10px;
+      padding: 22px 44px 0;
+      animation: rise 0.8s ease 0.28s both;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      height: 30px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: none; }
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    @media (max-width: 1680px) {
+      .artboard { transform: scale(0.82); }
+    }
+
+    @media (max-width: 1380px) {
+      .artboard { transform: scale(0.68); }
+    }
+  </style>
+</head>
+<body>
+  <p class="hint">画板 1600×900 · 截取中间窗口即可用于 README / 宣传 · 可用 <kbd>Win + Shift + S</kbd> 框选</p>
+
+  <section class="artboard" id="artboard" aria-label="CodeReader 封面">
+    <div class="grid"></div>
+    <div class="watermark" aria-hidden="true">Read</div>
+
+    <header class="brand">
+      <div>
+        <h1 class="wordmark">Code<span>Reader</span></h1>
+        <p class="tagline">同一窗口里浏览、核对、编辑，并写回磁盘</p>
+      </div>
+      <div class="meta">
+        <div class="badge"><i></i> DSH Web Plugin</div>
+        <p>github.com/PathChan/CodeReader</p>
+      </div>
+    </header>
+
+    <div class="window">
+      <div class="chrome">
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <span class="chrome-title">DeepSeek Harness — workspace · CodeReader</span>
+      </div>
+
+      <aside class="sidebar">
+        <div class="project">
+          <svg class="folder-mark" viewBox="0 0 16 16" aria-hidden="true">
+            <path fill="#dcb67a" d="M1.5 3.2h4.2l1.2 1.3H14.5v8.2H1.5z"/>
+          </svg>
+          <strong>dsh-workspace-files</strong>
+          <span class="open-files" title="打开文件">
+            <svg viewBox="0 0 24 24"><path d="M4 5.5h6l2 2H20v11H4z"/><path d="M4 7.5h16"/></svg>
+          </span>
+        </div>
+        <div class="tree-bar">
+          <span>文件树</span>
+          <svg class="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M12 3.5v2.2M12 18.3V20.5M4.9 6.5l1.6 1.6M17.5 15.9l1.6 1.6M3.5 12h2.2M18.3 12H20.5M4.9 17.5l1.6-1.6M17.5 8.1l1.6-1.6"/>
+          </svg>
+        </div>
+        <div class="tree">
+          <div class="row">
+            <svg class="chev open" viewBox="0 0 10 10"><path d="M3 1.5 7.5 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            <span class="seti" style="background:#dcb67a"></span>
+            packages
+          </div>
+          <div class="row indent-1">
+            <svg class="chev open" viewBox="0 0 10 10"><path d="M3 1.5 7.5 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            <span class="seti" style="background:#dcb67a"></span>
+            client/src
+          </div>
+          <div class="row indent-2">
+            <span class="seti" style="background:var(--ts)"></span>
+            plugin.ts
+          </div>
+          <div class="row indent-2 active">
+            <span class="seti" style="background:var(--ts)"></span>
+            views.ts
+          </div>
+          <div class="row indent-2">
+            <span class="seti" style="background:#a074c4"></span>
+            highlight.ts
+          </div>
+          <div class="row indent-2">
+            <span class="seti" style="background:var(--json)"></span>
+            prefs.ts
+          </div>
+          <div class="row">
+            <span class="seti" style="background:var(--md)"></span>
+            README.md
+          </div>
+          <div class="row">
+            <span class="seti" style="background:var(--json)"></span>
+            package.json
+          </div>
+        </div>
+      </aside>
+
+      <section class="chat">
+        <div class="chat-head">会话 · 智能体正在改文件</div>
+        <div class="chat-body">
+          <div class="bubble user">在对话里打开工作区，核对 views.ts 的保存逻辑。</div>
+          <div class="bubble agent">
+            已在画板打开 <span class="path">packages/client/src/client/views.ts</span>。
+            生成过程中画板会切到只读，避免和模型同时改写同一文件。完成后可用 Ctrl+S 写回磁盘。
+          </div>
+          <div class="status"><span class="pulse"></span> Agent 运行中 · 画板只读</div>
+        </div>
+        <div class="composer">向智能体描述下一步…</div>
+      </section>
+
+      <section class="editor">
+        <div class="tabs">
+          <div class="tab">plugin.ts <span class="x">×</span></div>
+          <div class="tab active">views.ts <span class="dirty" title="未保存"></span> <span class="x">×</span></div>
+        </div>
+        <div class="toolbar">
+          <span class="title">画板</span>
+          <span class="chip">READONLY</span>
+          <span class="tool" title="保存">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5h11l3 3v11H5z"/><path d="M8 5v5h7V5M8 19v-6h8v6"/></svg>
+          </span>
+          <span class="tool" title="在系统默认软件中打开">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 5h5v5M19 5l-8 8M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>
+          </span>
+        </div>
+        <div class="code">
+          <div class="gutter">40<br>41<br>42<br>43<br>44<br>45<br>46<br>47<br>48<br>49<br>50<br>51</div>
+          <div class="src"><span class="cmt">/* 单击文件 → 右侧画板；Ctrl+S 写盘 */</span>
+<span class="kw">export function</span> <span class="fn">openFiles</span>(root) {
+  state.root = root
+  state.panel = <span class="str">'files'</span>
+  notify()
+}
+
+<span class="kw">export function</span> <span class="fn">setAgentRunning</span>(running) {
+  state.agentRunning = <span class="kw">Boolean</span>(running)
+  notify()
+}</div>
+        </div>
+        <div class="term">
+          <div>workspace terminal</div>
+          <div class="ok">$ npm run build</div>
+          <div>packages/client  compiled · write verified</div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="pills">
+      <span class="pill">Seti 文件树</span>
+      <span class="pill">多标签画板</span>
+      <span class="pill">语法高亮 / 行号</span>
+      <span class="pill">Ctrl+S 写回磁盘</span>
+      <span class="pill">Agent 时只读</span>
+      <span class="pill">系统默认程序打开</span>
+    </footer>
+  </section>
+
+  <script>
+    /* 按视口缩放画板，避免小屏裁切变形 */
+    function fit() {
+      const board = document.getElementById("artboard");
+      const scale = Math.min(1, (window.innerWidth - 48) / 1600, (window.innerHeight - 80) / 900);
+      board.style.transform = "scale(" + scale + ")";
+    }
+    fit();
+    window.addEventListener("resize", fit);
+  </script>
+</body>
+</html>

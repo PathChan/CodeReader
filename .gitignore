@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# SSH 连接方式（含服务器信息，禁止提交到版本库）
+/SSH.md

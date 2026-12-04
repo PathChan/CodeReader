@@ -1,53 +1,63 @@
 import { exec, spawn } from 'node:child_process';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
-import { isAbsolute, dirname, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { applyApprovalBridge } from "./approval-bridge.js";
 const execAsync = promisify(exec);
 export const name = 'workspace-files-host';
 export const inject = ['webServer'];
 export function apply(ctx) {
     console.log('[workspace-files-host] Plugin loaded, routes on /dsh-files');
-    ctx.effect(() => {
-        const webServer = ctx.webServer;
-        try {
-            return webServer.register({
-                kind: 'prefix',
-                path: '/dsh-files',
-                async handler(req, res) {
-                    const url = new URL(req.url ?? '/', 'http://dsh.local');
-                    const route = url.pathname.replace(/\/+$/, '');
-                    if (route === '/dsh-files/tree' || route.endsWith('/tree')) {
-                        await handleTree(req, res, url);
-                        return;
-                    }
-                    if (route === '/dsh-files/write' || route.endsWith('/write') || route === '/dsh-files/save' || route.endsWith('/save')) {
-                        await handleWrite(req, res);
-                        return;
-                    }
-                    if (route === '/dsh-files/file' || route.endsWith('/file')) {
-                        await handleFile(req, res);
-                        return;
-                    }
-                    if (url.pathname === '/dsh-files/open-system') {
-                        await handleOpenSystem(req, res);
-                        return;
-                    }
-                    if (url.pathname === '/dsh-files/terminal') {
-                        await handleTerminal(req, res, url);
-                        return;
-                    }
-                    json(res, 404, { error: 'not_found' });
-                },
-            });
-        }
-        catch (error) {
-            if (String(error?.message || error).includes('duplicate')) {
-                console.log('[workspace-files-host] /dsh-files already registered');
-                return () => { };
+    applyApprovalBridge(ctx);
+    // effect 自己的 fiber 不继承 inject，必须在已经注入 webServer 的上下文里注册路由。
+    ctx.inject(['webServer'], (webCtx) => {
+        webCtx.effect(() => {
+            const webServer = webCtx.webServer;
+            try {
+                return webServer.register({
+                    kind: 'prefix',
+                    path: '/dsh-files',
+                    auth: 'required',
+                    async handler(req, res) {
+                        const url = new URL(req.url ?? '/', 'http://dsh.local');
+                        const route = url.pathname.replace(/\/+$/, '');
+                        if (route === '/dsh-files/tree' || route.endsWith('/tree')) {
+                            await handleTree(req, res, url);
+                            return;
+                        }
+                        if (route === '/dsh-files/write' || route.endsWith('/write') || route === '/dsh-files/save' || route.endsWith('/save')) {
+                            await handleWrite(req, res);
+                            return;
+                        }
+                        if (route === '/dsh-files/file' || route.endsWith('/file')) {
+                            await handleFile(req, res);
+                            return;
+                        }
+                        if (route === '/dsh-files/search' || route.endsWith('/search')) {
+                            await handleSearch(req, res, url);
+                            return;
+                        }
+                        if (url.pathname === '/dsh-files/open-system') {
+                            await handleOpenSystem(req, res);
+                            return;
+                        }
+                        if (url.pathname === '/dsh-files/terminal') {
+                            await handleTerminal(req, res, url);
+                            return;
+                        }
+                        json(res, 404, { error: 'not_found' });
+                    },
+                });
             }
-            throw error;
-        }
-    }, 'workspace-files: routes');
+            catch (error) {
+                if (String(error?.message || error).includes('duplicate')) {
+                    console.log('[workspace-files-host] /dsh-files already registered');
+                    return () => { };
+                }
+                throw error;
+            }
+        }, 'workspace-files: routes');
+    });
 }
 function json(res, status, body) {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -60,19 +70,18 @@ async function readBody(req) {
     const text = Buffer.concat(chunks).toString('utf8');
     return text ? JSON.parse(text) : {};
 }
+function workspaceRootDir(rootInput) {
+    const trimmed = String(rootInput || '').trim();
+    return resolve(trimmed || process.cwd());
+}
 function resolveWorkspacePath(rootInput, inputPath = '.') {
-    const target = isAbsolute(inputPath)
-        ? resolve(inputPath)
-        : resolve(resolve(rootInput || process.cwd()), inputPath);
-    if (rootInput) {
-        const root = resolve(rootInput);
-        const rel = relative(root, target);
-        if (rel.startsWith('..') || rel === '..') {
-            throw new Error('path is outside the workspace directory');
-        }
-        return { root, target };
+    const root = workspaceRootDir(rootInput);
+    const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
+    const rel = relative(root, target);
+    if (rel.startsWith('..') || rel === '..') {
+        throw new Error('path is outside the workspace directory');
     }
-    return { root: dirname(target), target };
+    return { root, target };
 }
 function openWithSystem(target) {
     return new Promise((done, fail) => {
@@ -141,6 +150,123 @@ async function handleTree(req, res, url) {
     }
     catch (error) {
         json(res, 500, { error: error instanceof Error ? error.message : 'directory_read_failed' });
+    }
+}
+const SEARCH_SKIP = new Set([
+    'node_modules', '.git', 'dist', 'build', '.next', 'coverage',
+    '__pycache__', '.venv', 'venv', '.turbo', 'out', '.cache',
+    '.build', 'builtInExtensions', '.idea', '.vscode', 'vscode',
+    '.node-gyp', 'node-gyp', '.nuxt', '.output', 'bower_components',
+    '.pnpm-store', '.yarn',
+]);
+function shouldSkipName(name) {
+    const lower = name.toLowerCase();
+    return lower === '.' || lower === '..' || SEARCH_SKIP.has(lower);
+}
+function foldName(value) {
+    return String(value || '').normalize('NFC').toLowerCase();
+}
+function nameMatches(name, query) {
+    return foldName(name).includes(query);
+}
+function writeNdjson(res, body) {
+    res.write(`${JSON.stringify(body)}\n`);
+    const flush = res.flush;
+    flush?.();
+}
+async function handleSearch(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+        json(res, 405, { error: 'method_not_allowed' });
+        return;
+    }
+    try {
+        const payload = req.method === 'POST' ? await readBody(req) : {};
+        const rootInput = String(payload.root ?? url.searchParams.get('root') ?? '');
+        const query = foldName(String(payload.q ?? url.searchParams.get('q') ?? '').trim());
+        const limit = Math.min(80, Math.max(1, Number(payload.limit ?? url.searchParams.get('limit') ?? 40) || 40));
+        if (!query) {
+            json(res, 200, { files: [], done: true });
+            return;
+        }
+        const root = workspaceRootDir(rootInput);
+        res.writeHead(200, {
+            'content-type': 'application/x-ndjson; charset=utf-8',
+            'cache-control': 'no-cache',
+            'connection': 'keep-alive',
+        });
+        res.flushHeaders();
+        res.socket?.setNoDelay?.(true);
+        let sent = 0;
+        let visited = 0;
+        let queue = [root];
+        let layer = 0;
+        const rootName = root.replace(/\\/g, '/').split('/').filter(Boolean).pop() || '';
+        if (nameMatches(rootName, query)) {
+            writeNdjson(res, { files: [{ name: rootName, path: '.', isDirectory: true }], layer: -1 });
+            sent += 1;
+        }
+        while (queue.length && sent < limit && visited < 6000 && layer < 16) {
+            const next = [];
+            for (const dir of queue) {
+                if (sent >= limit || visited >= 6000)
+                    break;
+                const matches = [];
+                let entries = [];
+                try {
+                    entries = await readdir(dir, { withFileTypes: true });
+                }
+                catch {
+                    continue;
+                }
+                for (const entry of entries) {
+                    if (visited >= 6000)
+                        break;
+                    if (shouldSkipName(entry.name))
+                        continue;
+                    visited += 1;
+                    const full = resolve(dir, entry.name);
+                    let isDirectory = entry.isDirectory();
+                    if (entry.isSymbolicLink()) {
+                        try {
+                            isDirectory = (await stat(full)).isDirectory();
+                        }
+                        catch {
+                            continue;
+                        }
+                    }
+                    if (nameMatches(entry.name, query) && sent + matches.length < limit) {
+                        matches.push({
+                            name: entry.name,
+                            path: relative(root, full).split(sep).join('/') || entry.name,
+                            isDirectory,
+                        });
+                    }
+                    if (isDirectory)
+                        next.push(full);
+                }
+                matches.sort((left, right) => {
+                    const leftHit = foldName(left.name).startsWith(query) ? 0 : 1;
+                    const rightHit = foldName(right.name).startsWith(query) ? 0 : 1;
+                    return leftHit - rightHit || Number(right.isDirectory) - Number(left.isDirectory) || left.path.localeCompare(right.path);
+                });
+                if (layer === 0 || matches.length) {
+                    writeNdjson(res, { files: matches, layer, done: false });
+                    sent += matches.length;
+                }
+            }
+            queue = next;
+            layer += 1;
+        }
+        writeNdjson(res, { files: [], done: true });
+        res.end();
+    }
+    catch (error) {
+        if (res.headersSent) {
+            writeNdjson(res, { error: error instanceof Error ? error.message : 'search_failed', done: true });
+            res.end();
+            return;
+        }
+        json(res, 500, { error: error instanceof Error ? error.message : 'search_failed' });
     }
 }
 async function handleFile(req, res) {

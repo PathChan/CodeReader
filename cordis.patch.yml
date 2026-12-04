@@ -1,4 +1,8 @@
+# Keep this id distinct from the built-in `workspace-files` entry that
+# dsh-web-app inserts (@deepseek-ai/dsh-api-workspace-files): loader entries are
+# keyed by id, so sharing it would shadow the built-in and leave every
+# ui-deliverables entry waiting for the workspaceFiles service.
 - insert:
-    - id: workspace-files
+    - id: workspace-files-host
       name: 'codereader'
       inject: ['webServer']

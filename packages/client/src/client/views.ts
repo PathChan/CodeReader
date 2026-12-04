@@ -6,6 +6,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { folderIconSvg, setiFileIcon } from './file-icons'
 import { highlightCode } from './highlight'
 import { getPrefs, resolveTheme, setPrefs, watchHarnessTheme } from './prefs'
+import { writeFileDrag } from './composer'
+import { addCanvasSelectionToChat, SelectionBubble } from './composer-ui'
 import { FileSettingsPage } from './settings-page'
 
 const TREE = '/dsh-files/tree'
@@ -28,7 +30,47 @@ export const state = {
   theme: resolveTheme(prefs.theme),
   agentRunning: false,
   sidebarCollapsed: false,
+  editorWidth: prefs.editorWidth,
+  workspaceRoot: '',
   listeners: new Set(),
+}
+
+export function rememberWorkspaceRoot(root) {
+  const next = String(root || '').trim()
+  if (!next || state.workspaceRoot === next) return
+  state.workspaceRoot = next
+}
+
+function sameDir(left, right) {
+  const a = String(left || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const b = String(right || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return Boolean(a) && a === b
+}
+
+export function resolveActiveWorkspacePath(ctx) {
+  const workspaces = ctx?.get?.('workspaces') ?? ctx?.workspaces
+  const snap = workspaces?.list?.getSnapshot?.() ?? {}
+  const items = snap.items ?? []
+  const sessions = workspaces?.sessions?.list?.getSnapshot?.()
+    ?? ctx?.get?.('sessions')?.list?.getSnapshot?.()
+  const currentId = sessions?.current
+  const current = currentId ? sessions?.byId?.[currentId] : null
+  const owner = currentId && items.find((item) => item.sessionIds?.includes(currentId))
+  if (owner?.path) return owner.path
+  if (current?.cwd) {
+    const byCwd = items.find((item) => sameDir(item.path, current.cwd))
+    if (byCwd?.path) return byCwd.path
+    return current.cwd
+  }
+  const recent = items.find((item) => item.workspaceId === snap.recentWorkspaceId)
+  if (recent?.path) return recent.path
+  if (state.panel === 'files' && state.root) return state.root
+  return state.tabs[0]?.root || ''
+}
+
+export function workspaceRoot(ctx) {
+  if (state.root) return state.root
+  return resolveActiveWorkspacePath(ctx) || state.workspaceRoot || ''
 }
 
 let closeTimer = 0
@@ -61,6 +103,7 @@ export function openFiles(root) {
   state.closing = false
   state.settingsOpen = false
   state.root = root
+  rememberWorkspaceRoot(root)
   state.panel = 'files'
   notify()
 }
@@ -84,6 +127,17 @@ export function closePanel() {
     state.closing = false
     notify()
   }, 200)
+}
+
+export function setEditorWidth(width) {
+  const next = Math.round(Number(width) || 0)
+  if (next <= 0 || state.editorWidth === next) {
+    if (next > 0) setPrefs({ editorWidth: next })
+    return
+  }
+  state.editorWidth = next
+  setPrefs({ editorWidth: next })
+  notify()
 }
 
 export function collapseEditor() {
@@ -207,12 +261,12 @@ async function readJson(response) {
   return data
 }
 
-async function listDir(root, path) {
+export async function listDir(root, path, signal) {
   if (!root) throw new Error('未找到工作区路径')
   const params = new URLSearchParams()
   params.set('root', root)
   if (path && path !== '.') params.set('path', path)
-  const data = await readJson(await fetch(`${TREE}?${params}`))
+  const data = await readJson(await fetch(`${TREE}?${params}`, signal ? { signal } : undefined))
   if (!Array.isArray(data.files)) throw new Error('目录列表格式无效')
   return data.files
 }
@@ -268,6 +322,12 @@ function TreeNode({ file, depth, root }) {
       type: 'button',
       className: `wf-row${current.activePath === file.path ? ' is-active' : ''}${open ? ' is-open' : ''}`,
       style: { paddingLeft: `${10 + depth * 14}px` },
+      draggable: true,
+      title: '拖到输入框可引用此路径',
+      onDragStart: (event) => {
+        event.stopPropagation()
+        writeFileDrag(event, { ...file, root })
+      },
       onClick: () => {
         if (file.isDirectory) setOpen((value) => !value)
         else openFile(root, file)
@@ -385,7 +445,22 @@ async function saveTab(tab) {
   }
 }
 
+function isAddSelectionHotkey(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return false
+  return event.code === 'KeyL' || String(event.key).toLowerCase() === 'l'
+}
+
 export function saveActiveFromKeyboard(event) {
+  if (isAddSelectionHotkey(event)) {
+    const area = event.target?.closest?.('textarea.wf-code') || (event.target?.classList?.contains('wf-code') ? event.target : document.querySelector('textarea.wf-code'))
+    const tab = activeTab()
+    if (!tab || !area) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.stopImmediatePropagation?.()
+    addCanvasSelectionToChat(tab, area)
+    return
+  }
   if (!isSaveHotkey(event)) return
   const tab = activeTab()
   if (!tab) return
@@ -435,7 +510,7 @@ function CodeEditor({ tab }) {
       value: tab.content ?? '',
       spellCheck: false,
       readOnly: locked,
-      title: locked ? '智能体生成中，画板为只读' : 'Ctrl+S 保存',
+      title: locked ? '智能体生成中，画板为只读' : 'Ctrl+S 保存 · Ctrl+L 添加到对话框',
       onScroll: syncScroll,
       onKeyDown: locked ? undefined : saveActiveFromKeyboard,
       onChange: locked ? undefined : (event) => {
@@ -446,6 +521,7 @@ function CodeEditor({ tab }) {
         notify()
       },
     }),
+    React.createElement(SelectionBubble, { tab, areaRef }),
   )
 }
 
@@ -461,51 +537,29 @@ function Editor() {
     'aria-label': '工作区编辑器',
   },
     React.createElement('div', { className: 'wf-tabs' },
-      current.tabs.map((tab) => {
-        const dirty = tab.content !== tab.saved
-        return React.createElement('div', {
-          key: `${tab.root}:${tab.path}`,
-          className: `wf-tab${tab.path === current.activePath ? ' is-active' : ''}${dirty ? ' is-dirty' : ''}`,
-        },
-          React.createElement('span', { className: `wf-dirty${dirty ? ' is-on' : ''}`, title: dirty ? '未保存' : '' }),
-          fileGlyph(tab.name),
-          React.createElement('button', { type: 'button', className: 'wf-tab-title', title: tab.path, onClick: () => { state.activePath = tab.path; notify() } }, tab.name),
-          React.createElement('button', { type: 'button', className: 'wf-tab-close', title: '关闭', onClick: (event) => { event.stopPropagation(); closeTab(tab) } }, uiIcon('close')),
-        )
-      }),
+      React.createElement('div', { className: 'wf-tab-scroll' },
+        current.tabs.map((tab) => {
+          const dirty = tab.content !== tab.saved
+          return React.createElement('div', {
+            key: `${tab.root}:${tab.path}`,
+            className: `wf-tab${tab.path === current.activePath ? ' is-active' : ''}${dirty ? ' is-dirty' : ''}`,
+          },
+            React.createElement('span', { className: `wf-dirty${dirty ? ' is-on' : ''}`, title: dirty ? '未保存' : '' }),
+            fileGlyph(tab.name),
+            React.createElement('button', { type: 'button', className: 'wf-tab-title', title: tab.path, onClick: () => { state.activePath = tab.path; notify() } }, tab.name),
+            React.createElement('button', { type: 'button', className: 'wf-tab-close', title: '关闭', onClick: (event) => { event.stopPropagation(); closeTab(tab) } }, uiIcon('close')),
+          )
+        }),
+      ),
       React.createElement('div', { className: 'wf-editor-actions' },
         current.agentRunning ? React.createElement('span', { className: 'wf-readonly-chip', title: '智能体生成中，画板为只读' }, '只读') : null,
-        React.createElement('button', {
-          type: 'button',
-          className: `wf-follow-btn${followHarness ? ' is-on' : ''}`,
-          title: '跟随 Harness 浅色 / 深色',
-          onClick: () => applyTheme('system'),
-        }, uiIcon('display'), '跟随Harness'),
-        React.createElement('button', {
-          type: 'button',
-          className: `wf-icon-btn${!followHarness && !light ? ' is-on' : ''}`,
-          title: '深色',
-          onClick: () => applyTheme('dark'),
-        }, uiIcon('moon')),
-        React.createElement('button', {
-          type: 'button',
-          className: `wf-icon-btn${!followHarness && light ? ' is-on' : ''}`,
-          title: '浅色',
-          onClick: () => applyTheme('light'),
-        }, uiIcon('sun')),
         active ? React.createElement('button', {
           type: 'button',
           className: `wf-icon-btn${active.content !== active.saved ? ' is-on' : ''}`,
-          title: current.agentRunning ? '智能体生成中，暂不能保存' : '保存 (Ctrl+S)',
-          disabled: current.agentRunning,
+          title: current.agentRunning ? '智能体生成中，暂不能保存' : (active.content !== active.saved ? '保存 (Ctrl+S)' : '没有未保存的修改'),
+          disabled: current.agentRunning || active.content === active.saved,
           onClick: () => saveTab(active).catch((reason) => window.alert(reason instanceof Error ? reason.message : '保存失败')),
         }, uiIcon('save')) : null,
-        active ? React.createElement('button', {
-          type: 'button',
-          className: 'wf-icon-btn',
-          title: '在系统默认软件中打开',
-          onClick: () => openInSystem(active).catch((reason) => window.alert(reason instanceof Error ? reason.message : '无法调用系统打开')),
-        }, uiIcon('external')) : null,
         React.createElement('button', {
           type: 'button',
           className: 'wf-icon-btn',
@@ -599,10 +653,10 @@ export function IdeLayer() {
       const overlay = document.querySelector('[data-shell-overlay]')
       const frame = overlay?.parentElement
       if (!frame) return
-      const region = frame.querySelector('[class*="_regionArea"]')
-      const center = frame.querySelector('[class*="_centerCol"]') || frame.children[1]
+      const region = frame.querySelector('[class*="_regionArea"], [data-sidebar-scrollport]')
+      const center = frame.querySelector('[class*="_centerCol"], [data-center-col]') || frame.children[1]
       const regionWidth = region?.getBoundingClientRect().width ?? 0
-      const collapsed = frame.hasAttribute('data-sidebar-collapsed') || regionWidth < 88
+      const collapsed = frame.hasAttribute('data-sidebar-collapsed') || (region ? regionWidth < 88 : false)
       if (state.sidebarCollapsed !== collapsed) {
         state.sidebarCollapsed = collapsed
         notify()
@@ -619,7 +673,8 @@ export function IdeLayer() {
         tree.style.height = `${regionRect.height}px`
       } else if (tree) tree.style.display = 'none'
       const frameRect = frame.getBoundingClientRect()
-      const width = Math.round(Math.min(frameRect.width * 0.46, 760))
+      const fallback = Math.round(Math.min(frameRect.width * 0.46, 760))
+      const width = Math.round(Math.min(Math.max(state.editorWidth || fallback, 280), frameRect.width * 0.72))
       if (editor && editorOpen && center) {
         editor.style.display = 'flex'
         editor.style.top = '0'
@@ -643,10 +698,10 @@ export function IdeLayer() {
       attrObserver.disconnect()
       window.removeEventListener('resize', sync)
       const nextFrame = document.querySelector('[data-shell-overlay]')?.parentElement
-      const center = nextFrame?.querySelector('[class*="_centerCol"]') || nextFrame?.children[1]
+      const center = nextFrame?.querySelector('[class*="_centerCol"], [data-center-col]') || nextFrame?.children[1]
       if (center) center.style.marginRight = ''
     }
-  }, [showTree, filesOpen, terminalOpen, editorOpen, editorHidden, current.closing, current.sidebarCollapsed])
+  }, [showTree, filesOpen, terminalOpen, editorOpen, editorHidden, current.closing, current.sidebarCollapsed, current.editorWidth])
   if (!showTree && !editorOpen && !editorHidden) return null
   return React.createElement(React.Fragment, null,
     showTree ? React.createElement('div', {
@@ -658,7 +713,30 @@ export function IdeLayer() {
     editorOpen ? React.createElement('div', {
       ref: editorRef,
       className: `wf-editor-slot${themeClass}`,
-    }, React.createElement(Editor)) : null,
+    },
+      React.createElement('div', {
+        className: 'wf-editor-resize',
+        title: '拖动调整画板宽度',
+        onPointerDown: (event) => {
+          event.preventDefault()
+          const slot = editorRef.current
+          const startX = event.clientX
+          const startWidth = slot?.getBoundingClientRect().width ?? current.editorWidth ?? 480
+          const move = (next) => {
+            const frame = document.querySelector('[data-shell-overlay]')?.parentElement
+            const max = (frame?.getBoundingClientRect().width ?? 1200) * 0.72
+            setEditorWidth(Math.min(Math.max(startWidth + (startX - next.clientX), 280), max))
+          }
+          const up = () => {
+            window.removeEventListener('pointermove', move)
+            window.removeEventListener('pointerup', up)
+          }
+          window.addEventListener('pointermove', move)
+          window.addEventListener('pointerup', up)
+        },
+      }),
+      React.createElement(Editor),
+    ) : null,
     editorHidden ? React.createElement('button', {
       type: 'button',
       className: `wf-editor-restore${themeClass}`,
