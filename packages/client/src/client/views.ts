@@ -31,6 +31,8 @@ export const state = {
   agentRunning: false,
   sidebarCollapsed: false,
   editorWidth: prefs.editorWidth,
+  terminalOpen: false,
+  terminalHeight: 240,
   workspaceRoot: '',
   listeners: new Set(),
 }
@@ -109,10 +111,25 @@ export function openFiles(root) {
 }
 
 export function openTerminal(root) {
-  window.clearTimeout(closeTimer)
-  state.closing = false
-  state.root = root
-  state.panel = 'terminal'
+  const next = String(root || state.root || '').trim()
+  if (next) {
+    state.root = next
+    rememberWorkspaceRoot(next)
+  }
+  state.terminalOpen = true
+  notify()
+}
+
+export function closeTerminal() {
+  if (!state.terminalOpen) return
+  state.terminalOpen = false
+  notify()
+}
+
+export function setTerminalHeight(height) {
+  const next = Math.round(Number(height) || 0)
+  if (next < 160) return
+  state.terminalHeight = next
   notify()
 }
 
@@ -172,6 +189,7 @@ function uiIcon(kind) {
     moon: '<path d="M16 4.5A7.5 7.5 0 1 0 20 14 6 6 0 0 1 16 4.5z"/>',
     display: '<rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 19h8M12 17v2"/>',
     save: '<path d="M5 5h11l3 3v11H5z"/><path d="M8 5v5h7V5M8 19v-6h8v6"/>',
+    terminal: '<path d="m4 7 5 5-5 5"/><path d="M12 17h8"/>',
   }
   return React.createElement('span', {
     className: `wf-icon wf-ui-icon${kind === 'chevron' ? ' wf-chevron' : ''}`,
@@ -381,6 +399,14 @@ function FileTree() {
       React.createElement('span', { className: 'wf-toolbar-title' }, '文件'),
       React.createElement('button', {
         type: 'button',
+        className: `wf-icon-btn${current.terminalOpen ? ' is-on' : ''}`,
+        title: current.terminalOpen ? '关闭终端' : '打开终端',
+        'aria-label': current.terminalOpen ? '关闭终端' : '打开终端',
+        'aria-pressed': current.terminalOpen,
+        onClick: () => (current.terminalOpen ? closeTerminal() : openTerminal(current.root)),
+      }, uiIcon('terminal')),
+      React.createElement('button', {
+        type: 'button',
         className: 'wf-icon-btn',
         title: '设置',
         onClick: () => { state.settingsOpen = true; notify() },
@@ -572,27 +598,62 @@ function Editor() {
   )
 }
 
+function shellName(shell) {
+  const base = String(shell || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'shell'
+  return base.replace(/\.exe$/i, '')
+}
+
+function shortPath(path) {
+  const parts = String(path || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  if (!parts.length) return ''
+  if (parts.length <= 2) return String(path || '')
+  return `…/${parts.slice(-2).join('/')}`
+}
+
 function TerminalPanel() {
   const current = useStore()
   const [status, setStatus] = useState({ connected: false, cwd: '', shell: '' })
   const [command, setCommand] = useState('')
-  const [log, setLog] = useState('正在连接工作区终端…')
+  const [lines, setLines] = useState([{ kind: 'meta', text: '正在连接工作区终端…' }])
   const [busy, setBusy] = useState(false)
+  const history = useRef([])
+  const historyAt = useRef(-1)
+  const draft = useRef('')
+  const logRef = useRef(null)
+  const inputRef = useRef(null)
   useEffect(() => {
+    let cancelled = false
     const query = current.root ? `?root=${encodeURIComponent(current.root)}` : ''
+    setLines([{ kind: 'meta', text: '正在连接工作区终端…' }])
     fetch(`${TERMINAL}${query}`)
       .then(readJson)
       .then((data) => {
+        if (cancelled) return
         setStatus(data)
-        setLog(`已连接到 ${data.cwd}\n使用 ${data.shell}\n`)
+        setLines([{ kind: 'meta', text: `已连接 ${shellName(data.shell)} · 命令在当前工作区目录执行` }])
       })
-      .catch((reason) => setLog(`终端连接失败：${reason instanceof Error ? reason.message : String(reason)}`))
+      .catch((reason) => {
+        if (!cancelled) setLines([{ kind: 'err', text: `终端连接失败：${reason instanceof Error ? reason.message : String(reason)}` }])
+      })
+    return () => { cancelled = true }
   }, [current.root])
-  async function run() {
-    const text = command.trim()
+  useEffect(() => {
+    const node = logRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [lines, busy])
+  useEffect(() => {
+    if (status.connected) inputRef.current?.focus()
+  }, [status.connected, current.root])
+  function push(next) {
+    setLines((value) => [...value, ...next])
+  }
+  async function run(text) {
     if (!text || busy) return
+    history.current = [...history.current.filter((item) => item !== text), text].slice(-50)
+    historyAt.current = -1
+    draft.current = ''
     setBusy(true)
-    setLog((value) => `${value}\n$ ${text}\n`)
+    push([{ kind: 'cmd', text }])
     setCommand('')
     try {
       const data = await readJson(await fetch(TERMINAL, {
@@ -601,28 +662,106 @@ function TerminalPanel() {
         body: JSON.stringify({ command: text, root: current.root }),
       }))
       setStatus((currentStatus) => ({ ...currentStatus, connected: true, cwd: data.cwd || currentStatus.cwd }))
-      setLog((value) => `${value}${data.stdout || ''}${data.stderr || ''}`)
+      const next = []
+      const stdout = String(data.stdout || '').replace(/\s+$/, '')
+      const stderr = String(data.stderr || '').replace(/\s+$/, '')
+      if (stdout) next.push({ kind: 'out', text: stdout })
+      if (stderr) next.push({ kind: 'err', text: stderr })
+      if (!stdout && !stderr) next.push({ kind: 'meta', text: data.exitCode ? `退出码 ${data.exitCode}` : '没有输出' })
+      else if (data.exitCode) next.push({ kind: 'meta', text: `退出码 ${data.exitCode}` })
+      push(next)
     } catch (reason) {
-      setLog((value) => `${value}${reason instanceof Error ? reason.message : String(reason)}\n`)
+      push([{ kind: 'err', text: reason instanceof Error ? reason.message : String(reason) }])
     } finally {
       setBusy(false)
+      inputRef.current?.focus()
     }
   }
-  return React.createElement('div', { className: 'wf-terminal' },
-    React.createElement('div', { className: 'wf-toolbar' },
-      React.createElement('span', { className: `wf-hub-dot${status.connected ? ' is-on' : ''}` }),
+  function onKeyDown(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      run(command.trim())
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyL' || event.key.toLowerCase() === 'l')) {
+      event.preventDefault()
+      setLines([])
+      return
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const list = history.current
+    if (!list.length) return
+    event.preventDefault()
+    if (event.key === 'ArrowUp') {
+      if (historyAt.current < 0) draft.current = command
+      const next = historyAt.current < 0 ? list.length - 1 : Math.max(0, historyAt.current - 1)
+      historyAt.current = next
+      setCommand(list[next])
+      return
+    }
+    if (historyAt.current < 0) return
+    const next = historyAt.current + 1
+    if (next >= list.length) {
+      historyAt.current = -1
+      setCommand(draft.current)
+      return
+    }
+    historyAt.current = next
+    setCommand(list[next])
+  }
+  const cwd = status.cwd || current.root || ''
+  return React.createElement('section', { className: 'wf-terminal', 'aria-label': '工作区终端' },
+    React.createElement('div', { className: 'wf-toolbar wf-terminal-head' },
+      React.createElement('span', { className: `wf-hub-dot${status.connected ? ' is-on' : ''}`, 'aria-hidden': true }),
       React.createElement('span', { className: 'wf-toolbar-title' }, '终端'),
-      React.createElement('button', { type: 'button', className: 'wf-icon-btn', title: '关闭', onClick: closePanel }, uiIcon('close')),
+      React.createElement('span', { className: 'wf-terminal-meta' }, status.connected ? shellName(status.shell) : '未连接'),
+      React.createElement('span', { className: 'wf-terminal-cwd', title: cwd }, shortPath(cwd) || '工作区'),
+      React.createElement('button', {
+        type: 'button',
+        className: 'wf-terminal-clear',
+        onClick: () => setLines([]),
+      }, '清除'),
+      React.createElement('button', {
+        type: 'button',
+        className: 'wf-icon-btn',
+        title: '关闭终端',
+        'aria-label': '关闭终端',
+        onClick: closeTerminal,
+      }, uiIcon('close')),
     ),
-    React.createElement('pre', { className: 'wf-terminal-log' }, log),
-    React.createElement('input', {
-      className: 'wf-terminal-input',
-      value: command,
-      placeholder: busy ? '正在执行…' : '输入命令后回车',
-      disabled: busy || !status.connected,
-      onChange: (event) => setCommand(event.target.value),
-      onKeyDown: (event) => { if (event.key === 'Enter') run() },
-    }),
+    React.createElement('div', { ref: logRef, className: 'wf-terminal-scroll', role: 'log' },
+      lines.length ? lines.map((line, index) => React.createElement('div', {
+        key: `${index}:${line.kind}`,
+        className: `wf-term-line is-${line.kind}`,
+      }, line.kind === 'cmd'
+        ? React.createElement(React.Fragment, null,
+          React.createElement('span', { className: 'wf-term-prompt', 'aria-hidden': true }, '$'),
+          line.text,
+        )
+        : line.text)) : React.createElement('div', { className: 'wf-term-line is-meta' }, '输出已清除。在下方输入命令后回车。'),
+    ),
+    React.createElement('form', {
+      className: 'wf-terminal-compose',
+      onSubmit: (event) => { event.preventDefault(); run(command.trim()) },
+    },
+      React.createElement('span', { className: 'wf-term-prompt', 'aria-hidden': true }, '$'),
+      React.createElement('input', {
+        ref: inputRef,
+        className: 'wf-terminal-input',
+        value: command,
+        'aria-label': '终端命令',
+        placeholder: busy ? '正在执行…' : '输入命令后回车',
+        disabled: busy || !status.connected,
+        spellCheck: false,
+        autoCapitalize: 'off',
+        autoCorrect: 'off',
+        onChange: (event) => {
+          historyAt.current = -1
+          setCommand(event.target.value)
+        },
+        onKeyDown,
+      }),
+    ),
   )
 }
 
@@ -630,9 +769,10 @@ export function IdeLayer() {
   const current = useStore()
   const treeRef = useRef(null)
   const editorRef = useRef(null)
+  const terminalRef = useRef(null)
   const filesOpen = current.panel === 'files'
-  const terminalOpen = current.panel === 'terminal'
-  const showTree = (filesOpen || terminalOpen || current.closing) && !current.sidebarCollapsed
+  const terminalOpen = current.terminalOpen
+  const showTree = (filesOpen || current.closing) && !current.sidebarCollapsed
   const editorOpen = current.tabs.length > 0 && !current.editorCollapsed
   const editorHidden = current.tabs.length > 0 && current.editorCollapsed
   const followHarness = current.themeMode === 'system'
@@ -663,8 +803,9 @@ export function IdeLayer() {
       }
       const tree = treeRef.current
       const editor = editorRef.current
+      const terminal = terminalRef.current
+      const frameRect = frame.getBoundingClientRect()
       if (tree && region && showTree) {
-        const frameRect = frame.getBoundingClientRect()
         const regionRect = region.getBoundingClientRect()
         tree.style.display = 'flex'
         tree.style.top = `${Math.max(0, regionRect.top - frameRect.top)}px`
@@ -672,17 +813,33 @@ export function IdeLayer() {
         tree.style.width = `${regionRect.width}px`
         tree.style.height = `${regionRect.height}px`
       } else if (tree) tree.style.display = 'none'
-      const frameRect = frame.getBoundingClientRect()
       const fallback = Math.round(Math.min(frameRect.width * 0.46, 760))
       const width = Math.round(Math.min(Math.max(state.editorWidth || fallback, 280), frameRect.width * 0.72))
+      const terminalHeight = terminalOpen
+        ? Math.min(Math.max(state.terminalHeight, 160), Math.round(frameRect.height * 0.6))
+        : 0
+      if (terminal && terminalOpen) {
+        const regionRect = region?.getBoundingClientRect()
+        const left = regionRect ? Math.max(0, regionRect.right - frameRect.left) : 0
+        terminal.style.display = 'flex'
+        terminal.style.left = `${left}px`
+        terminal.style.right = '0'
+        terminal.style.bottom = '0'
+        terminal.style.height = `${terminalHeight}px`
+      } else if (terminal) terminal.style.display = 'none'
       if (editor && editorOpen && center) {
         editor.style.display = 'flex'
         editor.style.top = '0'
+        editor.style.bottom = terminalHeight ? `${terminalHeight}px` : '0'
         editor.style.width = `${width}px`
         center.style.marginRight = `${width}px`
+        center.style.marginBottom = terminalHeight ? `${terminalHeight}px` : ''
       } else {
         if (editor) editor.style.display = 'none'
-        if (center) center.style.marginRight = editorHidden ? '36px' : ''
+        if (center) {
+          center.style.marginRight = editorHidden ? '36px' : ''
+          center.style.marginBottom = terminalHeight ? `${terminalHeight}px` : ''
+        }
       }
     }
     sync()
@@ -699,17 +856,18 @@ export function IdeLayer() {
       window.removeEventListener('resize', sync)
       const nextFrame = document.querySelector('[data-shell-overlay]')?.parentElement
       const center = nextFrame?.querySelector('[class*="_centerCol"], [data-center-col]') || nextFrame?.children[1]
-      if (center) center.style.marginRight = ''
+      if (center) {
+        center.style.marginRight = ''
+        center.style.marginBottom = ''
+      }
     }
-  }, [showTree, filesOpen, terminalOpen, editorOpen, editorHidden, current.closing, current.sidebarCollapsed, current.editorWidth])
-  if (!showTree && !editorOpen && !editorHidden) return null
+  }, [showTree, filesOpen, terminalOpen, editorOpen, editorHidden, current.closing, current.sidebarCollapsed, current.editorWidth, current.terminalHeight])
+  if (!showTree && !editorOpen && !editorHidden && !terminalOpen) return null
   return React.createElement(React.Fragment, null,
     showTree ? React.createElement('div', {
       ref: treeRef,
       className: `wf-tree-slot${current.closing ? ' is-closing' : ''}`,
-    }, filesOpen || (current.closing && current.panel !== 'terminal')
-      ? React.createElement(FileTree)
-      : React.createElement(TerminalPanel)) : null,
+    }, React.createElement(FileTree)) : null,
     editorOpen ? React.createElement('div', {
       ref: editorRef,
       className: `wf-editor-slot${themeClass}`,
@@ -736,6 +894,32 @@ export function IdeLayer() {
         },
       }),
       React.createElement(Editor),
+    ) : null,
+    terminalOpen ? React.createElement('div', {
+      ref: terminalRef,
+      className: `wf-terminal-slot${themeClass}`,
+    },
+      React.createElement('div', {
+        className: 'wf-terminal-resize',
+        title: '拖动调整终端高度',
+        onPointerDown: (event) => {
+          event.preventDefault()
+          const startY = event.clientY
+          const startHeight = state.terminalHeight
+          const move = (next) => {
+            const frame = document.querySelector('[data-shell-overlay]')?.parentElement
+            const max = (frame?.getBoundingClientRect().height ?? 800) * 0.6
+            setTerminalHeight(Math.min(Math.max(startHeight + (startY - next.clientY), 160), max))
+          }
+          const up = () => {
+            window.removeEventListener('pointermove', move)
+            window.removeEventListener('pointerup', up)
+          }
+          window.addEventListener('pointermove', move)
+          window.addEventListener('pointerup', up)
+        },
+      }),
+      React.createElement(TerminalPanel),
     ) : null,
     editorHidden ? React.createElement('button', {
       type: 'button',

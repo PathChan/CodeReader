@@ -7,7 +7,7 @@ import { insertReplyQuote, parseMentions } from './composer'
 import { folderIconSvg, setiFileIcon } from './file-icons'
 import { getPrefs, resolveTheme } from './prefs'
 
-const SKIP = '.wf-editor, .wf-tree, .wf-mention-menu, .wf-select-bubble, .wf-file-chip, [data-composer-card], [data-composer-seat], textarea, input'
+const SKIP = '.wf-editor, .wf-tree, .wf-terminal, .wf-mention-menu, .wf-select-bubble, .wf-file-chip, [data-composer-card], [data-composer-seat], textarea, input'
 
 function fileGlyphNode(name, isDirectory) {
   const wrap = document.createElement('span')

@@ -1,5 +1,6 @@
 /**
  * 读取指定工作区目录，并在该目录执行终端命令。不占用 /api，避免和 DSH RPC 冲突。
+ * 命令里的路径（绝对路径、~、环境变量）必须留在这个目录内。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { exec, spawn } from 'node:child_process'
@@ -8,6 +9,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { applyApprovalBridge } from './approval-bridge.ts'
+import { assertInsideWorkspace, assertTerminalCommandPaths } from './terminal-policy.ts'
 
 const execAsync = promisify(exec)
 
@@ -89,10 +91,7 @@ function workspaceRootDir(rootInput: string) {
 function resolveWorkspacePath(rootInput: string, inputPath = '.') {
   const root = workspaceRootDir(rootInput)
   const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath)
-  const rel = relative(root, target)
-  if (rel.startsWith('..') || rel === '..') {
-    throw new Error('path is outside the workspace directory')
-  }
+  assertInsideWorkspace(root, target)
   return { root, target }
 }
 
@@ -357,6 +356,7 @@ async function handleTerminal(req: IncomingMessage, res: ServerResponse, url: UR
     const command = typeof payload.command === 'string' ? payload.command.trim() : ''
     if (!command) throw new Error('command is required')
     const { root } = resolveWorkspacePath(typeof payload.root === 'string' ? payload.root : rootInput)
+    assertTerminalCommandPaths(command, root)
     try {
       const result = await execAsync(command, {
         cwd: root,

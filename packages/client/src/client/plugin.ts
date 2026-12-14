@@ -15,7 +15,7 @@ import { bindConversationDecorate, ReplySelectionBubble } from './conversation-u
 import { bindMentionCtx, FileMentionMenu } from './mention-menu'
 import { referenceSource, markReferenceSourceReady } from './reference-codec'
 import { bindPreviewCtx, bindReferencePreview, openReferenceByRef } from './reference-preview'
-import { applyTheme, IdeLayer, openAbsoluteInCanvas, openFiles, saveActiveFromKeyboard, setAgentRunning, state } from './views'
+import { applyTheme, IdeLayer, openAbsoluteInCanvas, openFiles, openTerminal, saveActiveFromKeyboard, setAgentRunning, state } from './views'
 
 const FILE_ICON = '<svg viewBox="0 0 24 24"><path d="M4 5.5h6l2 2H20v11H4z"/><path d="M4 7.5h16"/></svg>'
 
@@ -108,11 +108,18 @@ function registerOpenFilesMenu(ctx) {
       resolve: (target) => {
         const path = typeof target?.path === 'string' ? target.path : ''
         if (!path) return []
-        return [{
-          id: 'open-files',
-          label: '打开文件',
-          run: () => { openFiles(path) },
-        }]
+        return [
+          {
+            id: 'open-files',
+            label: '打开文件',
+            run: () => { openFiles(path) },
+          },
+          {
+            id: 'open-terminal',
+            label: '打开终端',
+            run: () => { openTerminal(path) },
+          },
+        ]
       },
     })
     return typeof dispose === 'function' ? dispose : () => {}

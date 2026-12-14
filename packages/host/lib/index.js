@@ -3,6 +3,7 @@ import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { applyApprovalBridge } from "./approval-bridge.js";
+import { assertInsideWorkspace, assertTerminalCommandPaths } from "./terminal-policy.js";
 const execAsync = promisify(exec);
 export const name = 'workspace-files-host';
 export const inject = ['webServer'];
@@ -77,10 +78,7 @@ function workspaceRootDir(rootInput) {
 function resolveWorkspacePath(rootInput, inputPath = '.') {
     const root = workspaceRootDir(rootInput);
     const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
-    const rel = relative(root, target);
-    if (rel.startsWith('..') || rel === '..') {
-        throw new Error('path is outside the workspace directory');
-    }
+    assertInsideWorkspace(root, target);
     return { root, target };
 }
 function openWithSystem(target) {
@@ -349,6 +347,7 @@ async function handleTerminal(req, res, url) {
         if (!command)
             throw new Error('command is required');
         const { root } = resolveWorkspacePath(typeof payload.root === 'string' ? payload.root : rootInput);
+        assertTerminalCommandPaths(command, root);
         try {
             const result = await execAsync(command, {
                 cwd: root,
