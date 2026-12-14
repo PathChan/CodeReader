@@ -34,7 +34,9 @@ object ApproveClient {
         return (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8000
-            readTimeout = 0
+            // 服务端每 15 秒写一次 ping。静默丢连接时没有 RST，readLine 会一直堵着。
+            // 45 秒收不到任何字节就超时，交给外层重连。
+            readTimeout = 45_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "text/event-stream")
         }
